@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A lily for you 🌸</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#0d0716}
+  body{background:radial-gradient(ellipse at 50% 40%,#2b1238 0%,#0d0716 70%)}
+  canvas{display:block;width:100%;height:100%;cursor:pointer;touch-action:manipulation}
+  .msg{position:fixed;left:0;right:0;text-align:center;pointer-events:none;
+       font-family:Georgia,serif;color:#ffd6e7;text-shadow:0 0 14px #ff5fa2;padding:0 16px}
+  #title{top:4%;font-size:clamp(22px,6vw,40px);font-style:italic}
+  #note{bottom:4%;font-size:clamp(14px,4vw,20px);opacity:0;transition:opacity 3s}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="A blooming lily made of the word love"></canvas>
+<div class="msg" id="title"></div>
+<div class="msg" id="note"></div>
+
+<script>
+/* ========= CHANGE YOUR WORDS HERE ========= */
+const TITLE = "For you, my love";
+const NOTE  = "This lily will never wilt, just like my love for you ❤";
+const WORD  = "love";
+/* ========================================== */
+
+document.getElementById("title").textContent = TITLE;
+const note = document.getElementById("note");
+note.textContent = NOTE;
+
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+let W, H, S, DPR;
+
+function resize(){
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  canvas.width = W * DPR; canvas.height = H * DPR;
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  S = Math.min(W / 440, H / 700);
+}
+addEventListener("resize", resize);
+resize();
+
+/* draw each coloured word once, then reuse it (keeps phones smooth) */
+const cache = {};
+function sprite(color){
+  if(cache[color]) return cache[color];
+  const c = document.createElement("canvas");
+  c.width = 96; c.height = 48;
+  const g = c.getContext("2d");
+  g.font = "bold 36px Georgia, serif";
+  g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillStyle = color;
+  g.fillText(WORD, 48, 24, 92);
+  return cache[color] = c;
+}
+
+const clamp = x => Math.max(0, Math.min(1, x));
+const ease  = x => { x = clamp(x); return x*x*(3-2*x); };
+const mix = (a,b,t) => a.map((v,i) => Math.round(v + (b[i]-v)*t));
+const rgb = a => `rgb(${a[0]},${a[1]},${a[2]})`;
+
+/* 3D point -> screen (flower head is tilted toward the viewer) */
+let yaw = 0, sway = 0;
+const TILT = 0.95;
+function project(x,y,z){              // y = up
+  const cy = Math.cos(yaw), sy = Math.sin(yaw);
+  const x1 = x*cy - z*sy, z1 = x*sy + z*cy;
+  const y2 = y*Math.cos(TILT) - z1*Math.sin(TILT);
+  const z2 = y*Math.sin(TILT) + z1*Math.cos(TILT);   // bigger = closer
+  const p = 800 / (800 - z2);
+  return { x: W/2 + sway + x1*p*S, y: H*0.42 - y2*p*S, z: z2, p };
+}
+
+/* one point on a petal: u = base to tip, v = left to right */
+function petalPoint(angle, u, v, bloom, inner){
+  const len = inner ? 180 : 190, wide = inner ? 49 : 36;
+  const start = 0.12 + (inner ? 0 : 0.08) * bloom;
+  const open = 0.15 + (inner ? 0.62 : 0.82) * bloom;
+  const curl = 1.35 * bloom;
+  let r = 6, h = inner ? 4 : 0;
+  const steps = 10;
+  for(let i=0;i<steps;i++){
+    const t = u*(i+0.5)/steps;
+    const phi = start + open*Math.min(1,t*1.8) + curl*t*t*t;
+    r += Math.sin(phi)*len*u/steps;
+    h += Math.cos(phi)*len*u/steps;
+  }
+  const half = wide * Math.pow(Math.sin(Math.PI*Math.min(0.985, u*0.9+0.06)), 0.9) * (0.4 + 0.6*bloom);
+  const side = v*half;
+  h += v*v*half*0.45 + Math.sin(u*22)*Math.abs(v*v*v)*3;  // cupped, wavy edges
+  const c = Math.cos(angle), s = Math.sin(angle);
+  return [r*c - side*s, h, r*s + side*c];
+}
+
+const WHITE=[255,240,246], PINK=[255,105,170], DEEP=[214,24,110], LIME=[196,232,110];
+function petalColor(u,v,i,j){
+  let col = mix(PINK, WHITE, ease((Math.abs(v)-0.25)/0.7 + (u-0.7)));
+  if(Math.abs(v) < 0.16 && u < 0.82) col = DEEP;                    // middle vein
+  if(u < 0.24) col = mix(LIME, col, ease((u-0.08)/0.16));           // throat
+  if(u > 0.22 && u < 0.55 && Math.abs(v) < 0.65 && (i*7+j*13)%11===0) col = [150,10,80]; // freckles
+  return rgb(col.map(x => Math.round(x/6)*6));
+}
+
+function add(list, a, b, color, size, alpha=1){
+  const A = project(...a), B = project(...b);
+  let ang = Math.atan2(B.y-A.y, B.x-A.x);
+  if(ang > Math.PI/2) ang -= Math.PI;       // keep words readable
+  if(ang < -Math.PI/2) ang += Math.PI;
+  list.push({x:A.x, y:A.y, z:A.z, ang, color, w:size*A.p*S, alpha});
+}
+
+function flower(t){
+  const list = [];
+  for(let k=0;k<6;k++){
+    const inner = k%2===0;
+    const angle = k*Math.PI/3 + Math.PI/2;
+    const bloom = ease((t - 0.8 - (inner?0.9:0))/5) * (1 + 0.025*Math.sin(t*1.3 + k));
+    const edge = [];
+    for(let i=0;i<=16;i++) edge.push(project(...petalPoint(angle,i/16,-1,bloom,inner)));
+    for(let i=16;i>=0;i--) edge.push(project(...petalPoint(angle,i/16,1,bloom,inner)));
+    list.push({shape:edge, z:edge.reduce((a,p)=>a+p.z,0)/edge.length - 14});
+    const NU = 10;
+    for(let i=0;i<=NU;i++){
+      const u = 0.04 + 0.96*i/NU;
+      const n = Math.max(1, Math.round((inner?3.4:2.7) * Math.sin(Math.PI*Math.min(.95,u*.9+.06))));
+      for(let j=-n;j<=n;j++){
+        const v = (j + (i%2 ? 0.35 : 0)) / (n+0.35);
+        add(list, petalPoint(angle,u,v,bloom,inner),
+                  petalPoint(angle,Math.min(1,u+0.04),v,bloom,inner),
+                  petalColor(u,v,i,j+9), 16);
+      }
+    }
+  }
+
+  /* stamens + pistil */
+  const grow = ease((t-3)/4);
+  for(let k=0;k<7 && grow>0;k++){
+    const pistil = k===6;
+    const a = k*Math.PI/3 + 0.3;
+    const spread = pistil ? 10 : 70, tall = (pistil ? 185 : 150)*grow;
+    const at = q => [Math.cos(a)*spread*q*q + Math.sin(t*1.6+k)*4*q,
+                     12 + tall*q,
+                     Math.sin(a)*spread*q*q + 30*q*q];
+    for(let i=1;i<=6;i++) add(list, at(i/7), at((i+1)/7), "#d9f59a", 13);
+    const tip = at(1);
+    for(let m=0;m<=0;m++){
+      const p = [tip[0]+m*5, tip[1]+Math.abs(m)*-3+3, tip[2]+m*3];
+      add(list, p, [p[0]+10,p[1]+m*3,p[2]], pistil ? "#ff4f9a" : "#ffb627", 22);
+    }
+  }
+  return list.sort((a,b) => a.z-b.z);
+}
+
+function stem(t){
+  const list = [];
+  const base = project(0,0,0);
+  const bx = W/2, by = H*0.91;
+  const g = ease(t/2);
+  const curve = q => {                       // q: 0 = ground, 1 = flower
+    const m = 1-q;
+    return { x: m*m*bx + 2*m*q*(W/2 - 45*S) + q*q*base.x,
+             y: m*m*by + 2*m*q*(by+base.y)/2 + q*q*base.y };
+  };
+  for(let i=0;i<=19*g;i++){
+    const a = curve(i/19), b = curve(i/19+0.02);
+    for(const off of [0])
+      list.push({x:a.x+off*S, y:a.y, ang:Math.atan2(b.y-a.y,b.x-a.x),
+                 color: i%2 ? "#5fb457" : "#9be077", w:19*S, alpha:1});
+  }
+  for(const [q,dir,len] of [[0.2,-1,165],[0.38,1,150]]){
+    const o = curve(q), lg = ease((t-1)/3);
+    for(let i=1;i<=7*lg;i++){
+      const u = i/8;
+      const x = o.x + dir*len*u*S;
+      const y = o.y - (150*u - 95*u*u)*S + Math.sin(t*1.2+u*3+dir)*4*u*S;
+      const half = Math.sin(Math.PI*u)*24*S;
+      const ang = Math.atan2(-(150-190*u), len) * dir;
+      for(const j of [-0.8,0,0.8])
+        list.push({x, y:y+j*half, ang, color: Math.abs(j)<0.5 ? "#a6e07d" : "#4f9d4a", w:15*S, alpha:1});
+    }
+  }
+  return list;
+}
+
+function draw(list){
+  for(const d of list){
+    if(d.shape){
+      ctx.beginPath();
+      d.shape.forEach((p,i) => i ? ctx.lineTo(p.x,p.y) : ctx.moveTo(p.x,p.y));
+      ctx.closePath();
+      ctx.fillStyle = "rgba(150,30,95,0.38)"; ctx.fill();
+      ctx.strokeStyle = "rgba(255,170,205,0.45)"; ctx.lineWidth = 1; ctx.stroke();
+      continue;
+    }
+    ctx.save();
+    ctx.globalAlpha = d.alpha;
+    ctx.translate(d.x, d.y);
+    ctx.rotate(d.ang);
+    ctx.drawImage(sprite(d.color), -d.w, -d.w/2, d.w*2, d.w);
+    ctx.restore();
+  }
+}
+
+/* floating words in the background, and a burst when tapped */
+const drift = Array.from({length:45}, () => ({
+  x:Math.random(), y:Math.random(), s:6+Math.random()*10,
+  v:0.015+Math.random()*0.03, p:Math.random()*6 }));
+let bursts = [];
+canvas.addEventListener("pointerdown", e => {
+  for(let i=0;i<28;i++){
+    const a = Math.random()*Math.PI*2, sp = 40+Math.random()*180;
+    bursts.push({x:e.clientX, y:e.clientY, vx:Math.cos(a)*sp, vy:Math.sin(a)*sp-60, life:1});
+  }
+});
+
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+let start = null, last = 0;
+function frame(now){
+  if(start === null) start = last = now;
+  const t = (now-start)/1000 + (calm ? 10 : 0);
+  const dt = Math.min(0.05, (now-last)/1000); last = now;
+  ctx.clearRect(0,0,W,H);
+  yaw  = calm ? 0 : Math.sin(t*0.35)*0.45;
+  sway = calm ? 0 : Math.sin(t*0.8)*9*S;
+
+  draw(drift.map(d => ({
+    x: d.x*W + Math.sin(t*0.6+d.p)*20,
+    y: ((d.y + t*d.v) % 1.1)*H - 0.05*H,
+    ang: Math.sin(t+d.p)*0.5, color:"#ff8fc0", w:d.s, alpha:0.3 })));
+  draw(stem(t));
+  draw(flower(t));
+
+  bursts = bursts.filter(b => (b.life -= dt*0.6) > 0);
+  for(const b of bursts){ b.x += b.vx*dt; b.y += b.vy*dt; b.vy += 90*dt; }
+  draw(bursts.map(b => ({x:b.x, y:b.y, ang:b.vx*0.003, color:"#ff6fae", w:16, alpha:b.life})));
+
+  if(t > 6) note.style.opacity = 1;
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
